@@ -78,6 +78,20 @@
       margin-bottom: 16px;
       box-shadow: 0 1px 3px rgba(11, 45, 91, 0.05);
     }
+    .chiller-section-title {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: #eef4fb;
+      border-left: 4px solid var(--navy);
+      padding: 8px 12px;
+      border-radius: 4px;
+      margin-top: 14px;
+      margin-bottom: 6px;
+      font-size: 14px;
+      font-weight: bold;
+      color: var(--navy);
+    }
     .grid-header {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
@@ -94,7 +108,8 @@
       width: 100%;
       border-collapse: collapse;
       font-size: 13px;
-      margin-top: 10px;
+      margin-top: 6px;
+      margin-bottom: 12px;
     }
     th, td {
       border: 1px solid var(--border);
@@ -162,6 +177,8 @@
       aside, .actions, #statusBar, .no-print { display: none !important; }
       .layout { display: block; }
       body, .card { background: #fff; box-shadow: none; border: none; padding: 0; }
+      .chiller-section-title { break-after: avoid; }
+      tr { break-inside: avoid; }
     }
   </style>
 </head>
@@ -199,8 +216,8 @@
 
       <div class="field-box">
         <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
-          <input type="checkbox" id="dedupeItems" checked onchange="onTemplateChange()" style="width:auto;" />
-          Saring Item Dobel Otomatis
+          <input type="checkbox" id="splitChiller" checked onchange="onTemplateChange()" style="width:auto;" />
+          Pisah Blok Chiller (Lt. 28 &amp; Lt. 4 / Unit)
         </label>
       </div>
     </aside>
@@ -219,11 +236,11 @@
           </div>
           <div class="field-box">
             <label for="lokasi">Lokasi / Lantai</label>
-            <input type="text" id="lokasi" placeholder="Contoh: Lt. 28 / Lt. 4 / Basement" />
+            <input type="text" id="lokasi" placeholder="Contoh: Lt. 28 / Lt. 4" />
           </div>
           <div class="field-box">
             <label for="unit">Unit / Peralatan</label>
-            <input type="text" id="unit" placeholder="Contoh: Chiller 1 / Panel LVMDP" />
+            <input type="text" id="unit" placeholder="Contoh: Chiller 1" />
           </div>
           <div class="field-box">
             <label for="mulai">Jam Mulai</label>
@@ -242,18 +259,7 @@
 
       <div class="card">
         <h3 style="margin:0 0 8px; font-size:15px; color:var(--navy);">Parameter &amp; Pemeriksaan Item</h3>
-        <table>
-          <thead>
-            <tr>
-              <th style="width:45px;">No</th>
-              <th>Item Pemeriksaan</th>
-              <th style="width:150px;">Standar</th>
-              <th style="width:240px;">Hasil (Ketik Manual / Pilih)</th>
-              <th style="width:200px;">Tindakan / Catatan</th>
-            </tr>
-          </thead>
-          <tbody id="itemsBody"></tbody>
-        </table>
+        <div id="sectionsContainer"></div>
 
         <div class="field-box" style="margin-top:14px;">
           <label for="catatanUmum">Catatan Umum</label>
@@ -328,22 +334,56 @@
       return Array.from(map.values());
     }
 
-    function cleanItems(items, savedItems, shouldDedupe) {
-      const seen = new Set();
-      const cleaned = [];
-      (items || []).forEach((it, idx) => {
+    function buildSections(tpl, savedItems, shouldSplitChiller) {
+      const items = Array.isArray(tpl.items) ? tpl.items : [];
+      const isChillerTpl = /chiller/i.test(String(tpl.key || "")) || /chiller/i.test(String(tpl.nama || ""));
+
+      if (!shouldSplitChiller || !isChillerTpl || items.length === 0) {
+        return [
+          {
+            title: tpl.nama || "Daftar Pemeriksaan",
+            rows: items.map((it, idx) => ({
+              origIndex: idx,
+              tplItem: it,
+              saved: (savedItems && savedItems[idx]) || { h: "", a: "" }
+            }))
+          }
+        ];
+      }
+
+      // Pisahkan blok Chiller yang berulang (misalnya Lt. 28 / Sirkuit 1 & Lt. 4 / Sirkuit 2)
+      const sections = [];
+      let currentRows = [];
+      const seenInCurrent = new Set();
+      let blockCounter = 1;
+      const defaultLabels = ["CHILLER — BLOK 1 (LT. 28 / UNIT A)", "CHILLER — BLOK 2 (LT. 4 / UNIT B)", "CHILLER — BLOK 3", "CHILLER — BLOK 4"];
+
+      items.forEach((it, idx) => {
         const sItem = (savedItems && savedItems[idx]) || { h: "", a: "" };
         const normName = String(it.item || "").replace(/\s+/g, " ").trim().toLowerCase();
-        const normStd = String(it.std || "").replace(/\s+/g, " ").trim().toLowerCase();
-        const sig = `${normName}||${normStd}`;
 
-        if (shouldDedupe && normName && seen.has(sig)) {
-          return;
+        if (normName && seenInCurrent.has(normName) && currentRows.length > 0) {
+          sections.push({
+            title: defaultLabels[blockCounter - 1] || `CHILLER — BLOK ${blockCounter}`,
+            rows: currentRows
+          });
+          blockCounter += 1;
+          currentRows = [];
+          seenInCurrent.clear();
         }
-        seen.add(sig);
-        cleaned.push({ tplItem: it, saved: sItem });
+
+        if (normName) seenInCurrent.add(normName);
+        currentRows.push({ origIndex: idx, tplItem: it, saved: sItem });
       });
-      return cleaned;
+
+      if (currentRows.length > 0) {
+        sections.push({
+          title: defaultLabels[blockCounter - 1] || `CHILLER — BLOK ${blockCounter}`,
+          rows: currentRows
+        });
+      }
+
+      return sections;
     }
 
     async function loadTemplates() {
@@ -382,7 +422,7 @@
           sel.value = templates[0].key;
           onTemplateChange();
         }
-        setStatus(`Berhasil memuat ${templates.length} template unik.`);
+        setStatus(`Berhasil memuat ${templates.length} template.`);
       } catch (err) {
         setStatus(`Gagal memuat data dari endpoint: ${err.message}.`, true);
       }
@@ -395,8 +435,8 @@
     }
 
     function renderForm(tpl, savedPayload) {
-      const tbody = document.getElementById("itemsBody");
-      tbody.innerHTML = "";
+      const container = document.getElementById("sectionsContainer");
+      container.innerHTML = "";
 
       if (!tpl) {
         document.getElementById("formTitle").textContent = "Form Checklist";
@@ -420,66 +460,91 @@
         document.getElementById("namaChief").value = (savedPayload && savedPayload.chiefNama) || (tpl.ttd.chief && tpl.ttd.chief.nama) || "";
       }
 
-      const shouldDedupe = document.getElementById("dedupeItems").checked;
-      const rowsData = cleanItems(tpl.items, savedPayload && savedPayload.items, shouldDedupe);
+      const shouldSplit = document.getElementById("splitChiller").checked;
+      const sections = buildSections(tpl, savedPayload && savedPayload.items, shouldSplit);
 
-      rowsData.forEach((entry, i) => {
-        const it = entry.tplItem;
-        const sItem = entry.saved;
-        const opts = Array.isArray(it.h) ? Array.from(new Set(it.h)) : [];
-        const actOpts = Array.isArray(it.a) ? Array.from(new Set(it.a)) : [];
+      sections.forEach((sec) => {
+        const heading = document.createElement("div");
+        heading.className = "chiller-section-title";
+        heading.textContent = sec.title;
+        container.appendChild(heading);
 
-        const tr = document.createElement("tr");
+        const table = document.createElement("table");
+        table.innerHTML = `
+          <thead>
+            <tr>
+              <th style="width:45px;">No</th>
+              <th>Item Pemeriksaan</th>
+              <th style="width:150px;">Standar</th>
+              <th style="width:240px;">Hasil (Ketik Manual / Pilih)</th>
+              <th style="width:200px;">Tindakan / Catatan</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        `;
 
-        const tdNo = document.createElement("td");
-        tdNo.textContent = String(i + 1);
+        const tbody = table.querySelector("tbody");
+        sec.rows.forEach((entry, i) => {
+          const it = entry.tplItem;
+          const sItem = entry.saved;
+          const opts = Array.isArray(it.h) ? Array.from(new Set(it.h)) : [];
+          const actOpts = Array.isArray(it.a) ? Array.from(new Set(it.a)) : [];
 
-        const tdName = document.createElement("td");
-        tdName.textContent = it.item || "";
+          const tr = document.createElement("tr");
+          tr.dataset.origIndex = String(entry.origIndex);
 
-        const tdStd = document.createElement("td");
-        tdStd.textContent = it.std || "-";
+          const tdNo = document.createElement("td");
+          tdNo.textContent = String(i + 1);
 
-        const tdHasil = document.createElement("td");
-        const pair = document.createElement("div");
-        pair.className = "input-pair";
+          const tdName = document.createElement("td");
+          tdName.textContent = it.item || "";
 
-        const inpHasil = document.createElement("input");
-        inpHasil.type = "text";
-        inpHasil.className = "num-manual item-hasil-text";
-        inpHasil.value = sItem.h || "";
-        inpHasil.placeholder = "Ketik nilai / hasil";
-        pair.appendChild(inpHasil);
+          const tdStd = document.createElement("td");
+          tdStd.textContent = it.std || "-";
 
-        if (opts.length > 0) {
-          const selHasil = document.createElement("select");
-          selHasil.className = "item-hasil-select";
-          selHasil.innerHTML = `<option value="">Pilih...</option>`;
-          opts.forEach((o) => {
-            const op = document.createElement("option");
-            op.value = o;
-            op.textContent = o;
-            if (sItem.h === o) op.selected = true;
-            selHasil.appendChild(op);
-          });
-          selHasil.onchange = () => {
-            if (selHasil.value) inpHasil.value = selHasil.value;
-          };
-          pair.appendChild(selHasil);
-        }
+          const tdHasil = document.createElement("td");
+          const pair = document.createElement("div");
+          pair.className = "input-pair";
 
-        tdHasil.appendChild(pair);
+          const inpHasil = document.createElement("input");
+          inpHasil.type = "text";
+          inpHasil.className = "num-manual item-hasil-text";
+          inpHasil.value = sItem.h || "";
+          inpHasil.placeholder = "Ketik nilai / hasil";
+          pair.appendChild(inpHasil);
 
-        const tdAksi = document.createElement("td");
-        const inpAksi = document.createElement("input");
-        inpAksi.type = "text";
-        inpAksi.className = "item-aksi-text";
-        inpAksi.value = sItem.a || "";
-        inpAksi.placeholder = actOpts.length ? `Saran: ${actOpts.join(" / ")}` : "Tindakan / catatan";
-        tdAksi.appendChild(inpAksi);
+          if (opts.length > 0) {
+            const selHasil = document.createElement("select");
+            selHasil.className = "item-hasil-select";
+            selHasil.innerHTML = `<option value="">Pilih...</option>`;
+            opts.forEach((o) => {
+              const op = document.createElement("option");
+              op.value = o;
+              op.textContent = o;
+              if (sItem.h === o) op.selected = true;
+              selHasil.appendChild(op);
+            });
+            selHasil.onchange = () => {
+              if (selHasil.value) inpHasil.value = selHasil.value;
+            };
+            pair.appendChild(selHasil);
+          }
 
-        tr.append(tdNo, tdName, tdStd, tdHasil, tdAksi);
-        tbody.appendChild(tr);
+          tdHasil.appendChild(pair);
+
+          const tdAksi = document.createElement("td");
+          const inpAksi = document.createElement("input");
+          inpAksi.type = "text";
+          inpAksi.className = "item-aksi-text";
+          inpAksi.value = sItem.a || "";
+          inpAksi.placeholder = actOpts.length ? `Saran: ${actOpts.join(" / ")}` : "Tindakan / catatan";
+          tdAksi.appendChild(inpAksi);
+
+          tr.append(tdNo, tdName, tdStd, tdHasil, tdAksi);
+          tbody.appendChild(tr);
+        });
+
+        container.appendChild(table);
       });
     }
 
@@ -512,11 +577,18 @@
       document.getElementById("btnDraft").disabled = true;
       document.getElementById("btnSubmit").disabled = true;
 
-      const rows = Array.from(document.querySelectorAll("#itemsBody tr"));
-      const items = rows.map((tr) => ({
-        h: tr.querySelector(".item-hasil-text").value.trim(),
-        a: tr.querySelector(".item-aksi-text").value.trim()
-      }));
+      const totalOrig = Array.isArray(activeTemplate.items) ? activeTemplate.items.length : 0;
+      const items = Array.from({ length: totalOrig }, () => ({ h: "", a: "" }));
+
+      document.querySelectorAll("#sectionsContainer tbody tr").forEach((tr) => {
+        const idx = Number(tr.dataset.origIndex);
+        if (!Number.isNaN(idx) && items[idx]) {
+          items[idx] = {
+            h: tr.querySelector(".item-hasil-text").value.trim(),
+            a: tr.querySelector(".item-aksi-text").value.trim()
+          };
+        }
+      });
 
       const payload = {
         action: "save",
